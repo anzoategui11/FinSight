@@ -1,0 +1,129 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  namespace: finsight
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: api}
+  template:
+    metadata:
+      labels: {app: api}
+    spec:
+      containers:
+        - name: api
+          image: finsight-backend:k8s
+          imagePullPolicy: Never
+          command: ["uvicorn", "app.api:app", "--host", "0.0.0.0", "--port", "8000"]
+          envFrom:
+            - secretRef: {name: finsight-env}
+            - configMapRef: {name: finsight-config}
+          ports: [{containerPort: 8000}]
+          readinessProbe:
+            httpGet: {path: /health, port: 8000}
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /health, port: 8000}
+            initialDelaySeconds: 20
+            periodSeconds: 15
+          volumeMounts:
+            - {name: uploads, mountPath: /data/uploads}
+            - {name: model-cache, mountPath: /models/hf}
+          resources:
+            requests: {cpu: 100m, memory: 512Mi}
+            limits: {memory: 3Gi}
+      volumes:
+        - name: uploads
+          persistentVolumeClaim: {claimName: uploads}
+        - name: model-cache
+          persistentVolumeClaim: {claimName: model-cache}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+  namespace: finsight
+spec:
+  selector: {app: api}
+  ports: [{port: 8000, targetPort: 8000}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker
+  namespace: finsight
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: worker}
+  template:
+    metadata:
+      labels: {app: worker}
+    spec:
+      containers:
+        - name: worker
+          image: finsight-backend:k8s
+          imagePullPolicy: Never
+          command: ["rq", "worker", "indexing", "--url", "redis://redis:6379/0"]
+          envFrom:
+            - secretRef: {name: finsight-env}
+            - configMapRef: {name: finsight-config}
+          volumeMounts:
+            - {name: uploads, mountPath: /data/uploads}
+            - {name: model-cache, mountPath: /models/hf}
+          resources:
+            requests: {cpu: 250m, memory: 768Mi}
+            limits: {memory: 3Gi}
+      volumes:
+        - name: uploads
+          persistentVolumeClaim: {claimName: uploads}
+        - name: model-cache
+          persistentVolumeClaim: {claimName: model-cache}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frontend
+  namespace: finsight
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: frontend}
+  template:
+    metadata:
+      labels: {app: frontend}
+    spec:
+      containers:
+        - name: frontend
+          image: finsight-frontend:k8s
+          imagePullPolicy: Never
+          env:
+            - name: FINSIGHT_API_URL
+              value: http://api:8000
+            - name: FINSIGHT_API_KEY
+              valueFrom:
+                secretKeyRef: {name: finsight-env, key: FINSIGHT_API_KEY}
+          ports: [{containerPort: 8501}]
+          readinessProbe:
+            httpGet: {path: /_stcore/health, port: 8501}
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /_stcore/health, port: 8501}
+            initialDelaySeconds: 20
+            periodSeconds: 20
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 512Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: frontend
+  namespace: finsight
+spec:
+  selector: {app: frontend}
+  ports: [{port: 8501, targetPort: 8501}]
+  
