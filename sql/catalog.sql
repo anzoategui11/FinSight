@@ -1,16 +1,17 @@
-CREATE DATABASE IF NOT EXISTS FINSIGHT;
-CREATE SCHEMA IF NOT EXISTS FINSIGHT.RAG;
-CREATE TABLE IF NOT EXISTS FINSIGHT.RAG.DOCUMENT_CATALOG (
-    SOURCE_FILE VARCHAR(255) NOT NULL,
-    COMPANY VARCHAR(20) NOT NULL,
-    FILING_YEAR INTEGER NOT NULL,
-    CHUNK_COUNT INTEGER DEFAULT 0,
-    EMBEDDING_MODEL VARCHAR(255),
-    INDEXING_STATUS VARCHAR(20) NOT NULL,
-    CONTENT_HASH VARCHAR(64),
-    PIPELINE_VERSION VARCHAR(50),
-    INDEXED_AT TIMESTAMP_NTZ,
-    UPDATED_AT TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP(),
-    ERROR_MESSAGE VARCHAR(4000),
-    CONSTRAINT PK_DOCUMENT_CATALOG PRIMARY KEY (SOURCE_FILE)
+-- Runs once on first start of the postgres container (docker-entrypoint-initdb.d).
+CREATE TABLE IF NOT EXISTS document_catalog (
+    source_file      VARCHAR(255) PRIMARY KEY,
+    company          VARCHAR(20)  NOT NULL,
+    filing_year      INTEGER      NOT NULL,
+    chunk_count      INTEGER      DEFAULT 0,
+    embedding_model  VARCHAR(255),
+    indexing_status  VARCHAR(20)  NOT NULL,
+    content_hash     VARCHAR(64),
+    pipeline_version VARCHAR(50),
+    indexed_at       TIMESTAMPTZ,
+    updated_at       TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    error_message    VARCHAR(4000)
 );
+
+CREATE INDEX IF NOT EXISTS document_catalog_status_company
+    ON document_catalog (indexing_status, company);

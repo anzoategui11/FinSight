@@ -9,3 +9,6 @@ data:
   UPLOAD_DIR: /data/uploads
   HF_HOME: /models/hf
   FINSIGHT_API_URL: http://api:8000
+  PGHOST: postgres
+  PGUSER: finsight
+  PGDATABASE: finsight

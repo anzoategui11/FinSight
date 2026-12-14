@@ -58,7 +58,7 @@ with st.sidebar:
         else:
             st.info("No indexed filings found.")
     except (requests.RequestException, KeyError, ValueError) as exc:
-        st.error("Could not load the Snowflake document catalog.")
+        st.error("Could not load the document catalog.")
         st.caption(str(exc))
 
     st.caption("Counts include successfully indexed filings only.")

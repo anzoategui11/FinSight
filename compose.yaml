@@ -7,15 +7,19 @@ services:
       REDIS_URL: redis://redis:6379/0
       QDRANT_URL: http://qdrant:6333
       UPLOAD_DIR: /data/uploads
+      PGHOST: postgres
+      PGUSER: finsight
+      PGDATABASE: finsight
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     ports:
       - "127.0.0.1:8000:8000"
     volumes:
       - uploads:/data/uploads
       - model_cache:/models/hf
-      - ./secrets:/run/secrets:ro
     depends_on:
       redis: {condition: service_healthy}
       qdrant: {condition: service_started}
+      postgres: {condition: service_healthy}
     restart: unless-stopped
 
   worker:
@@ -26,13 +30,17 @@ services:
       REDIS_URL: redis://redis:6379/0
       QDRANT_URL: http://qdrant:6333
       UPLOAD_DIR: /data/uploads
+      PGHOST: postgres
+      PGUSER: finsight
+      PGDATABASE: finsight
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     volumes:
       - uploads:/data/uploads
       - model_cache:/models/hf
-      - ./secrets:/run/secrets:ro
     depends_on:
       redis: {condition: service_healthy}
       qdrant: {condition: service_started}
+      postgres: {condition: service_healthy}
     restart: unless-stopped
 
   redis:
@@ -45,6 +53,24 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: finsight
+      POSTGRES_DB: finsight
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./sql/catalog.sql:/docker-entrypoint-initdb.d/01-catalog.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U finsight -d finsight"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
 
   qdrant:
     image: qdrant/qdrant:v1.15.5
@@ -71,3 +97,4 @@ volumes:
   model_cache:
   redis_data:
   qdrant_data:
+  postgres_data:

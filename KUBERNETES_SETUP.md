@@ -1,13 +1,13 @@
 # FinSight RAG on local Kubernetes (kind)
 
-This is the existing Docker Compose application, with additional Kubernetes manifests. Docker Compose remains available as the fallback. Local-only teaching deployment: 1 node, 1 API, 1 worker, 1 Qdrant, 1 Redis, 1 Streamlit; no ingress/TLS.
+This is the existing Docker Compose application, with additional Kubernetes manifests. Docker Compose remains available as the fallback. Local-only teaching deployment: 1 node, 1 API, 1 worker, 1 Qdrant, 1 Redis, 1 Postgres, 1 Streamlit; no ingress/TLS.
 
 ## 0. Requirements
 
 - Docker Desktop running with enough resources (consider 6–8 GB memory for the cluster plus Docker overhead)
 - `kubectl` and `kind` installed and on PATH
 - Working `.env` from Compose (copy `.env.example` and fill it in if starting fresh)
-- `secrets/snowflake_key.p8` available locally, with a Snowflake account matching `.env`
+- `POSTGRES_PASSWORD` set in `.env`
 - Existing Qdrant collection snapshot from Compose, if you want to retain the indexed reports
 
 ## 1. Create a single-node cluster and build images
@@ -28,15 +28,14 @@ The image tags in `k8s/04-app.yaml` must match these tags. The `Never` pull poli
 
 ## 2. Create namespace and secrets
 
-**Never commit `.env` or your Snowflake private key.** The following commands create Kubernetes Secrets with those local values:
+**Never commit `.env`.** The following commands create a Kubernetes Secret with its local values:
 
 ```powershell
 kubectl apply -f k8s/00-namespace.yaml
 kubectl create secret generic finsight-env --from-env-file=.env -n finsight
-kubectl create secret generic snowflake-key --from-file=snowflake_key.p8=secrets/snowflake_key.p8 -n finsight
 ```
 
-`SNOWFLAKE_PRIVATE_KEY_FILE` is explicitly set to `/run/secrets/snowflake_key.p8` by the ConfigMap. The API/worker Secret volume mounts the actual key at that path. Only the app's own services receive it; Streamlit receives only the `FINSIGHT_API_KEY` value. ConfigMap `REDIS_URL`, `QDRANT_URL`, and `UPLOAD_DIR` override any leftover Docker Compose values in the env Secret.
+`POSTGRES_PASSWORD` from that Secret is given to the `postgres` pod and, as `PGPASSWORD`, to the API and worker. The ConfigMap sets `PGHOST`, `PGUSER` and `PGDATABASE`. Streamlit receives only the `FINSIGHT_API_KEY` value. ConfigMap `REDIS_URL`, `QDRANT_URL`, and `UPLOAD_DIR` override any leftover Docker Compose values in the env Secret.
 
 Secrets in a local kind cluster are for development, not a complete production secret-management solution. Kubernetes Secrets are not automatically encrypted at rest on all clusters.
 
@@ -51,12 +50,13 @@ kubectl apply -f k8s/04-app.yaml
 kubectl get pods,pvc,svc -n finsight
 kubectl rollout status deployment/qdrant -n finsight --timeout=180s
 kubectl rollout status deployment/redis -n finsight --timeout=180s
+kubectl rollout status deployment/postgres -n finsight --timeout=180s
 kubectl rollout status deployment/api -n finsight --timeout=180s
 kubectl rollout status deployment/worker -n finsight --timeout=180s
 kubectl rollout status deployment/frontend -n finsight --timeout=180s
 ```
 
-**Important storage limitation:** both API and worker mount the same `uploads` PVC and `model-cache` PVC with `ReadWriteOnce`. Kubernetes permits this when all pods run on the same node. Do **not** scale them across multiple nodes with this setup. For production, use S3 for uploads and a downloaded model baked into the image or separate per-pod model cache. Qdrant and Redis have dedicated PVCs and `Recreate` deployment strategies to avoid simultaneous writers.
+**Important storage limitation:** both API and worker mount the same `uploads` PVC and `model-cache` PVC with `ReadWriteOnce`. Kubernetes permits this when all pods run on the same node. Do **not** scale them across multiple nodes with this setup. For production, use S3 for uploads and a downloaded model baked into the image or separate per-pod model cache. Qdrant, Redis and Postgres have dedicated PVCs and `Recreate` deployment strategies to avoid simultaneous writers.
 
 ## 4. Bring existing Qdrant vectors into the Kubernetes database
 
@@ -76,7 +76,7 @@ curl.exe -X POST "http://localhost:6335/collections/$collection/snapshots/upload
 Invoke-RestMethod "http://localhost:6335/collections/$collection"
 ```
 
-Do not upload into an existing nonempty collection unless you intend to overwrite it. Use Qdrant v1.15.5 in both deployments for this example and check snapshot version compatibility. Stop the Compose worker before making a new snapshot if documents are still being indexed. The current Snowflake catalog is external and not copied to Kubernetes.
+Do not upload into an existing nonempty collection unless you intend to overwrite it. Use Qdrant v1.15.5 in both deployments for this example and check snapshot version compatibility. Stop the Compose worker before making a new snapshot if documents are still being indexed. The Postgres catalog is not copied either: the cluster starts with an empty `document_catalog` (created from the `postgres-init` ConfigMap). To carry it over, `pg_dump` the Compose database and restore it into the `postgres` pod.
 
 ## 5. Port-forward Streamlit and API
 
@@ -107,7 +107,7 @@ To test uploads, use the FastAPI docs or:
 curl.exe -X POST "http://localhost:8000/documents" -H "X-API-Key: YOUR_FINSIGHT_API_KEY" -F "company=TEST" -F "year=2024" -F "file=@test.txt"
 ```
 
-Save the returned job ID and query `GET /jobs/{job_id}` with the same header. Verify the new filing in Snowflake and that `/ask` can retrieve its content.
+Save the returned job ID and query `GET /jobs/{job_id}` with the same header. Verify the new filing with `kubectl exec -n finsight deploy/postgres -- psql -U finsight -c "SELECT * FROM document_catalog"` and that `/ask` can retrieve its content.
 
 ## 7. Troubleshooting
 
@@ -123,7 +123,7 @@ kubectl get pvc -n finsight
 - `ImagePullBackOff` / `ErrImageNeverPull`: load locally built images into the `kind` node again.
 - `Pending` pod: check available memory and PVC provisioning; verify all pods use the one node.
 - `/ask` returns 503: verify Qdrant collection restored and collection name is identical.
-- `/companies` fails: check Snowflake key path, permissions, credentials, and outbound network connectivity.
+- `/companies` fails: check the `postgres` pod is ready, and that `POSTGRES_PASSWORD` in the `finsight-env` Secret matches the one the database was first initialised with (changing it later does not change the stored password).
 - Frontend shows error: verify `service/api` is available and API key matches.
 - Upload job stuck: inspect Redis and worker logs and shared upload PVC.
 
@@ -137,4 +137,4 @@ kind delete cluster --name finsight
 
 ## Production improvements
 
-Use managed Redis and managed Qdrant (or carefully operated StatefulSets with appropriate storage), S3/object storage instead of shared PVCs, production identity/secrets, ingress with TLS, resource tuning, telemetry, and per-document indexing locks. The manifest uses one worker only to avoid collisions in the current ingestion logic.
+Use managed Redis, managed Postgres and managed Qdrant (or carefully operated StatefulSets with appropriate storage), S3/object storage instead of shared PVCs, production identity/secrets, ingress with TLS, resource tuning, telemetry, and per-document indexing locks. The manifest uses one worker only to avoid collisions in the current ingestion logic.

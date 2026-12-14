@@ -88,3 +88,85 @@ metadata:
 spec:
   selector: {app: qdrant}
   ports: [{port: 6333, targetPort: 6333}]
+---
+# Keep in sync with sql/catalog.sql. Runs only when the data directory is empty.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgres-init
+  namespace: finsight
+data:
+  01-catalog.sql: |
+    -- Runs once on first start of the postgres container (docker-entrypoint-initdb.d).
+    CREATE TABLE IF NOT EXISTS document_catalog (
+        source_file      VARCHAR(255) PRIMARY KEY,
+        company          VARCHAR(20)  NOT NULL,
+        filing_year      INTEGER      NOT NULL,
+        chunk_count      INTEGER      DEFAULT 0,
+        embedding_model  VARCHAR(255),
+        indexing_status  VARCHAR(20)  NOT NULL,
+        content_hash     VARCHAR(64),
+        pipeline_version VARCHAR(50),
+        indexed_at       TIMESTAMPTZ,
+        updated_at       TIMESTAMPTZ  NOT NULL DEFAULT now(),
+        error_message    VARCHAR(4000)
+    );
+
+    CREATE INDEX IF NOT EXISTS document_catalog_status_company
+        ON document_catalog (indexing_status, company);
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres
+  namespace: finsight
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {app: postgres}
+  template:
+    metadata:
+      labels: {app: postgres}
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:17-alpine
+          env:
+            - {name: POSTGRES_USER, value: finsight}
+            - {name: POSTGRES_DB, value: finsight}
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: finsight-env, key: POSTGRES_PASSWORD}
+            # Subdirectory: the volume root may contain lost+found.
+            - {name: PGDATA, value: /var/lib/postgresql/data/pgdata}
+          ports: [{containerPort: 5432}]
+          readinessProbe:
+            exec: {command: ["pg_isready", "-U", "finsight", "-d", "finsight"]}
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket: {port: 5432}
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/postgresql/data}
+            - {name: init, mountPath: /docker-entrypoint-initdb.d, readOnly: true}
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 512Mi}
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: postgres-data}
+        - name: init
+          configMap: {name: postgres-init}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: finsight
+spec:
+  selector: {app: postgres}
+  ports: [{port: 5432, targetPort: 5432}]

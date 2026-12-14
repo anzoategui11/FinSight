@@ -19,6 +19,10 @@ spec:
           envFrom:
             - secretRef: {name: finsight-env}
             - configMapRef: {name: finsight-config}
+          env:
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef: {name: finsight-env, key: POSTGRES_PASSWORD}
           ports: [{containerPort: 8000}]
           readinessProbe:
             httpGet: {path: /health, port: 8000}
@@ -70,6 +74,10 @@ spec:
           envFrom:
             - secretRef: {name: finsight-env}
             - configMapRef: {name: finsight-config}
+          env:
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef: {name: finsight-env, key: POSTGRES_PASSWORD}
           volumeMounts:
             - {name: uploads, mountPath: /data/uploads}
             - {name: model-cache, mountPath: /models/hf}
